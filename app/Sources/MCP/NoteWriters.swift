@@ -1,30 +1,49 @@
 import Foundation
 import SwiftData
 
-/// Who can write a meeting's notes: the AI CLIs on this Mac, each on the user's own plan.
+/// Who can write a meeting's notes (and answer Guide): the AI CLIs on this Mac, each on the user's own plan.
 enum NoteWriterKind: String, CaseIterable, Identifiable, Sendable {
-    case claude, codex, gemini
+    case antigravity, gemini, claude, codex
     var id: String { rawValue }
     var title: String {
-        switch self { case .claude: "Claude Code"; case .codex: "Codex"; case .gemini: "Gemini CLI" }
+        switch self {
+        case .antigravity: "Antigravity"
+        case .gemini: "Gemini CLI"
+        case .claude: "Claude Code"
+        case .codex: "Codex"
+        }
     }
-    var command: String { rawValue }
+    var command: String {
+        switch self {
+        case .antigravity: "agy"
+        case .gemini: "gemini"
+        case .claude: "claude"
+        case .codex: "codex"
+        }
+    }
     var plan: String {
         switch self {
+        case .antigravity: "your Google / Antigravity plan"
+        case .gemini: "your Google account"
         case .claude: "your Claude plan"
         case .codex: "your ChatGPT plan"
-        case .gemini: "your Google account"
         }
     }
     /// Brand tile in Resources/Brand.
     var logo: String {
-        switch self { case .claude: "ai-claude"; case .codex: "ai-chatgpt"; case .gemini: "ai-gemini" }
+        switch self {
+        case .antigravity: "ai-antigravity"
+        case .gemini: "ai-gemini"
+        case .claude: "ai-claude"
+        case .codex: "ai-chatgpt"
+        }
     }
     var installHint: String {
         switch self {
+        case .antigravity: "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+        case .gemini: "npm i -g @google/gemini-cli"
         case .claude: "npm i -g @anthropic-ai/claude-code"
         case .codex: "npm i -g @openai/codex"
-        case .gemini: "npm i -g @google/gemini-cli"
         }
     }
 }
@@ -103,7 +122,7 @@ final class NoteWriters: ObservableObject {
         let id = note.id
         guard !running.contains(id) else { return }
         guard active != nil else {
-            errors[id] = "Install Claude Code, Codex or Gemini CLI to write notes on your own plan."
+            errors[id] = "Install Antigravity, Gemini CLI, Claude Code or Codex to write notes on your own plan."
             return
         }
         guard MCPServer.shared.isRunning else { errors[id] = "Bynd\u{2019}s MCP server is off (Settings \u{203A} MCP)."; return }
@@ -149,10 +168,21 @@ final class NoteWriters: ObservableObject {
         return note?.notesMarkdown.isEmpty ?? false
     }
 
-    /// The command line for each CLI, with only Bynd's two meeting tools reachable.
+    /// The command line for each CLI, with only Bynd's meeting tools reachable.
     nonisolated static func job(_ kind: NoteWriterKind, prompt: String, url: String) -> (args: [String], cwd: URL) {
         let tmp = FileManager.default.temporaryDirectory
         switch kind {
+        case .antigravity:
+            // Antigravity CLI shares your local Antigravity / Google AI Pro sign-in and reads HTTP MCP
+            // servers from ~/.gemini/config/mcp_config.json. Ensure Bynd's local MCP server is registered.
+            ensureAntigravityMCP(url: url)
+            let dir = tmp.appendingPathComponent("bynd-agy", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            return (["-p", prompt,
+                     "--output-format", "json",
+                     "--dangerously-skip-permissions",
+                     "--disable-slash-commands",
+                     "--print-timeout", "15m"], dir)
         case .claude:
             let mcp = #"{"mcpServers":{"bynd":{"type":"http","url":"\#(url)"}}}"#
             return (["-p", prompt,
@@ -180,25 +210,68 @@ final class NoteWriters: ObservableObject {
         }
     }
 
+    /// Ensures Bynd's local HTTP MCP server is registered in ~/.gemini/config/mcp_config.json for Antigravity.
+    nonisolated static func ensureAntigravityMCP(url: String) {
+        let cfgDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".gemini/config", isDirectory: true)
+        let cfgFile = cfgDir.appendingPathComponent("mcp_config.json")
+        try? FileManager.default.createDirectory(at: cfgDir, withIntermediateDirectories: true)
+        var root: [String: Any] = [:]
+        if let data = try? Data(contentsOf: cfgFile),
+           let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            root = parsed
+        }
+        var servers = (root["mcpServers"] as? [String: Any]) ?? [:]
+        if let existing = servers["bynd"] as? [String: Any],
+           existing["serverUrl"] as? String == url,
+           (existing["disabled"] as? Bool) != true {
+            return
+        }
+        servers["bynd"] = ["serverUrl": url, "disabled": false]
+        root["mcpServers"] = servers
+        if let out = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]) {
+            try? out.write(to: cfgFile, options: .atomic)
+        }
+    }
+
+    /// Directories to search for CLI binaries (and put on PATH when spawning them).
+    /// Native installers and nvm Node versions go before Homebrew so Node-based CLIs (like Gemini CLI)
+    /// find a working `node` even if Homebrew's system node is broken or missing.
+    nonisolated static func cliSearchPaths() -> [String] {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        var dirs = ["\(home)/.gemini/bin", "\(home)/.local/bin", "\(home)/.claude/local"]
+        let nvmRoot = "\(home)/.nvm/versions/node"
+        if let versions = try? FileManager.default.contentsOfDirectory(atPath: nvmRoot) {
+            for v in versions.sorted(by: { $0.localizedStandardCompare($1) == .orderedDescending }) {
+                let bin = "\(nvmRoot)/\(v)/bin"
+                if FileManager.default.fileExists(atPath: bin) { dirs.append(bin) }
+            }
+        }
+        dirs += ["\(home)/.npm-global/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+        return dirs
+    }
+
+    /// Clean subprocess environment with full CLI PATH and stripped parent Claude session overrides.
+    nonisolated static func cliEnvironment() -> [String: String] {
+        var env = ProcessInfo.processInfo.environment
+        for key in env.keys where key.hasPrefix("CLAUDE") || key == "ANTHROPIC_BASE_URL" || key == "ANTHROPIC_AUTH_TOKEN" {
+            env[key] = nil
+        }
+        var pathParts = cliSearchPaths()
+        pathParts.append(env["PATH"] ?? "/usr/bin:/bin")
+        env["PATH"] = pathParts.joined(separator: ":")
+        return env
+    }
+
     enum Outcome { case success, failure(String) }
 
-    /// Runs the CLI and waits (up to 15 minutes). A GUI app gets a bare PATH, so Homebrew's, npm's and
-    /// the usual install folders go first; the npm builds need `node` from there.
+    /// Runs the CLI and waits (up to 15 minutes). A GUI app gets a bare PATH, so native installers,
+    /// nvm, Homebrew and npm folders go first.
     nonisolated private static func execute(_ kind: NoteWriterKind, _ path: String, _ args: [String], cwd: URL) -> Outcome {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
         p.arguments = args
-        var env = ProcessInfo.processInfo.environment
-        // Opened from inside a Claude Code session, Bynd inherits that session's settings (its own
-        // proxy as ANTHROPIC_BASE_URL, session tokens). Passed on, they make the CLI sign in through the
-        // wrong place ("Invalid API key"). Drop them so it uses the user's own login.
-        for key in env.keys where key.hasPrefix("CLAUDE") || key == "ANTHROPIC_BASE_URL" || key == "ANTHROPIC_AUTH_TOKEN" {
-            env[key] = nil
-        }
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        env["PATH"] = ["/opt/homebrew/bin", "/usr/local/bin", "\(home)/.local/bin", "\(home)/.npm-global/bin", "\(home)/.claude/local",
-                       env["PATH"] ?? "/usr/bin:/bin"].joined(separator: ":")
-        p.environment = env
+        p.environment = cliEnvironment()
         p.currentDirectoryURL = cwd
         let out = Pipe(), err = Pipe()
         p.standardOutput = out; p.standardError = err
@@ -213,9 +286,38 @@ final class NoteWriters: ObservableObject {
         return outcome(kind, status: p.terminationStatus, stdout: data, stderr: errText)
     }
 
+    /// Extracts a JSON object from stdout even if a CLI prints banner/log lines before single- or multi-line JSON.
+    nonisolated static func parseJSONEnvelope(_ stdout: Data) -> [String: Any]? {
+        if let json = try? JSONSerialization.jsonObject(with: stdout) as? [String: Any] { return json }
+        let raw = String(decoding: stdout, as: UTF8.self)
+        if let start = raw.firstIndex(of: "{"), let end = raw.lastIndex(of: "}"), start < end,
+           let d = String(raw[start...end]).data(using: .utf8),
+           let json = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+            return json
+        }
+        for line in raw.components(separatedBy: .newlines).reversed() {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.hasPrefix("{"), trimmed.hasSuffix("}"),
+                  let d = trimmed.data(using: .utf8),
+                  let json = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { continue }
+            return json
+        }
+        return nil
+    }
+
     nonisolated static func outcome(_ kind: NoteWriterKind, status: Int32, stdout: Data, stderr: String) -> Outcome {
-        // Claude: `{ "is_error": Bool, "result": String }`. Gemini: `{ "response": ..., "error": {...} }`.
-        if let json = try? JSONSerialization.jsonObject(with: stdout) as? [String: Any] {
+        // Antigravity: `{ "status": "SUCCESS"|"ERROR", "response": "...", "error": "..." }`
+        // Claude: `{ "is_error": Bool, "result": String }`
+        // Gemini: `{ "response": "...", "error": {...} }`
+        if let json = parseJSONEnvelope(stdout) {
+            if let st = json["status"] as? String, st.uppercased() != "SUCCESS" {
+                let errMsg = (json["error"] as? String) ?? ""
+                let l = errMsg.lowercased()
+                if l.contains("auth") || l.contains("login") || l.contains("sign in") {
+                    return .failure("\(kind.title) isn\u{2019}t signed in on this Mac. Open Terminal and run `\(kind.command) login`, then try again.")
+                }
+                return .failure(errMsg.isEmpty ? "\(kind.title) stopped (\(st))." : String(errMsg.prefix(200)))
+            }
             if json["is_error"] as? Bool == true {
                 let result = (json["result"] as? String) ?? ""
                 let l = result.lowercased()
@@ -225,25 +327,25 @@ final class NoteWriters: ObservableObject {
                 return .failure(result.isEmpty ? "\(kind.title) stopped with an error." : String(result.prefix(200)))
             }
             if let e = json["error"] as? [String: Any], let m = e["message"] as? String { return .failure(String(m.prefix(200))) }
+            if let e = json["error"] as? String, !e.isEmpty { return .failure(String(e.prefix(200))) }
         }
         if status == 0 { return .success }
         let reason = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = reason.lowercased()
         if lower.contains("login") || lower.contains("auth") || lower.contains("sign in") {
-            return .failure("\(kind.title) isn\u{2019}t signed in. Run `\(kind.command)` in Terminal once to sign in.")
+            let cmd = kind == .antigravity ? "agy login" : kind.command
+            return .failure("\(kind.title) isn\u{2019}t signed in. Run `\(cmd)` in Terminal once to sign in.")
         }
         return .failure(reason.isEmpty ? "\(kind.title) stopped (exit \(status))." : String(reason.suffix(200)))
     }
 
     /// Finds each CLI in the usual places, then asks a login shell (which has the user's PATH).
     func locateAll() async {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let searchDirs = Self.cliSearchPaths()
         var found: [NoteWriterKind: String] = [:]
         for k in NoteWriterKind.allCases {
             let c = k.command
-            // The native installers (~/.local/bin, ~/.claude/local) keep themselves up to date, so they go
-            // before Homebrew and npm copies, which are often old and signed in differently.
-            let known = ["\(home)/.local/bin/\(c)", "\(home)/.claude/local/\(c)", "/opt/homebrew/bin/\(c)", "/usr/local/bin/\(c)", "\(home)/.npm-global/bin/\(c)"]
+            let known = searchDirs.map { "\($0)/\(c)" }
             if let hit = known.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) { found[k] = hit; continue }
             found[k] = await Task.detached(priority: .utility) { () -> String in
                 let p = Process()

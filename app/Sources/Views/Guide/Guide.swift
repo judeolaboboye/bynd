@@ -1,7 +1,7 @@
 // Guide: a free, Clicky-style helper. Inspired by Clicky (Farza, MIT, github.com/farzaa/clicky).
 // Ask by voice or text about what's on screen; it answers, says it out loud, and can point at things.
-// Thinks with Claude Code on your own plan (`claude -p`, the same way Bynd writes meeting notes),
-// listens with Bynd's on-device speech, and talks with the Mac's built-in voice.
+// Thinks with whichever AI CLI you picked in Settings (Antigravity, Gemini CLI, Claude Code or Codex,
+// on your own plan), listens with Bynd's on-device speech, and talks with the Mac's built-in voice.
 // No API keys, no AssemblyAI, no ElevenLabs, no Cloudflare.
 
 import AppKit
@@ -65,8 +65,9 @@ final class GuideModel: ObservableObject {
         let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, !busy else { return }
         messages.append(GuideMessage(fromYou: true, text: q))
-        guard let claude = NoteWriters.shared.paths[.claude], !claude.isEmpty else {
-            messages.append(GuideMessage(fromYou: false, text: "Guide needs Claude Code on this Mac. Install it, then in Terminal run `claude` and /login once."))
+        guard let kind = NoteWriters.shared.active,
+              let cliPath = NoteWriters.shared.paths[kind], !cliPath.isEmpty else {
+            messages.append(GuideMessage(fromYou: false, text: "Guide needs Antigravity, Gemini CLI, Claude Code or Codex on this Mac. Pick or install one in Settings \u{203A} General."))
             return
         }
         busy = true
@@ -76,8 +77,9 @@ final class GuideModel: ObservableObject {
         if lookAtScreen { screen = Self.captureScreen(into: dir.appendingPathComponent("screen.png")) }
         let history = messages.dropLast().suffix(6).map { ($0.fromYou ? "Jude: " : "Guide: ") + $0.text }.joined(separator: "\n")
         let prompt = Self.prompt(question: q, history: history, screen: screen?.size)
+        let hasScreen = screen != nil
         Task.detached {
-            let answer = Self.runClaude(path: claude, prompt: prompt, cwd: dir)
+            let answer = Self.runCLI(kind: kind, path: cliPath, prompt: prompt, cwd: dir, hasScreen: hasScreen)
             try? FileManager.default.removeItem(at: dir)
             await MainActor.run { self.finish(answer, screen: screen) }
         }
@@ -156,38 +158,108 @@ final class GuideModel: ObservableObject {
         return (bounds.size, bounds.origin)
     }
 
-    /// `claude -p` on Jude's own plan: may only read the screenshot in its folder.
-    nonisolated static func runClaude(path: String, prompt: String, cwd: URL) -> Result<String, GuideError> {
+    /// Arguments for each supported CLI in Guide mode (read-only screenshot inspection).
+    nonisolated static func cliArguments(kind: NoteWriterKind, prompt: String, cwd: URL, hasScreen: Bool) -> [String] {
+        switch kind {
+        case .antigravity:
+            return ["-p", prompt,
+                    "--output-format", "json",
+                    "--dangerously-skip-permissions",
+                    "--disable-slash-commands",
+                    "--print-timeout", "2m"]
+        case .gemini:
+            // Disable shell/write tools so Guide can only read ./screen.png in the temp folder.
+            let cfg = cwd.appendingPathComponent(".gemini", isDirectory: true)
+            try? FileManager.default.createDirectory(at: cfg, withIntermediateDirectories: true)
+            let settings = #"{"excludeTools":["run_shell_command","write_file","replace","web_fetch"]}"#
+            try? settings.write(to: cfg.appendingPathComponent("settings.json"), atomically: true, encoding: .utf8)
+            return ["-p", prompt, "--approval-mode", "yolo", "--skip-trust", "-o", "json"]
+        case .claude:
+            return ["-p", prompt, "--allowedTools", "Read", "--model", "sonnet", "--output-format", "json"]
+        case .codex:
+            var args = ["exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only"]
+            if hasScreen { args += ["-i", "screen.png"] }
+            args.append(prompt)
+            return args
+        }
+    }
+
+    /// Parses stdout/stderr from any supported CLI into Guide's answer or a friendly error.
+    nonisolated static func decodeOutput(kind: NoteWriterKind, status: Int32, stdout: Data, stderr: String) -> Result<String, GuideError> {
+        let signInHint: String = {
+            switch kind {
+            case .antigravity: "Antigravity CLI isn\u{2019}t signed in. Open Terminal and run `agy login`, then ask again."
+            case .gemini: "Gemini CLI isn\u{2019}t signed in. Open Terminal, run `gemini` once to sign in with Google, then ask again."
+            case .claude: "Claude Code isn\u{2019}t signed in. Open Terminal, run `claude`, type /login, then ask again."
+            case .codex: "Codex isn\u{2019}t signed in. Open Terminal, run `codex` once to sign in, then ask again."
+            }
+        }()
+
+        if let json = NoteWriters.parseJSONEnvelope(stdout) {
+            if kind == .antigravity {
+                let st = (json["status"] as? String ?? "").uppercased()
+                if st == "SUCCESS", let resp = json["response"] as? String, !resp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return .success(resp)
+                }
+                let errMsg = (json["error"] as? String) ?? ""
+                let l = errMsg.lowercased()
+                if l.contains("auth") || l.contains("login") || l.contains("sign in") {
+                    return .failure(GuideError(message: signInHint))
+                }
+                if !errMsg.isEmpty { return .failure(GuideError(message: String(errMsg.prefix(200)))) }
+            }
+            if kind == .claude, let result = json["result"] as? String {
+                if json["is_error"] as? Bool == true {
+                    let l = result.lowercased()
+                    if l.contains("login") || l.contains("api key") {
+                        return .failure(GuideError(message: signInHint))
+                    }
+                    return .failure(GuideError(message: String(result.prefix(200))))
+                }
+                return .success(result)
+            }
+            if kind == .gemini {
+                if let e = json["error"] as? [String: Any], let m = e["message"] as? String {
+                    let l = m.lowercased()
+                    if l.contains("login") || l.contains("auth") || l.contains("sign in") || l.contains("api key") {
+                        return .failure(GuideError(message: signInHint))
+                    }
+                    return .failure(GuideError(message: String(m.prefix(200))))
+                }
+                if let resp = json["response"] as? String, !resp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return .success(resp)
+                }
+            }
+        }
+
+        if status == 0 {
+            let plain = String(decoding: stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !plain.isEmpty { return .success(plain) }
+        }
+        let why = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = why.lowercased()
+        if lower.contains("login") || lower.contains("auth") || lower.contains("sign in") {
+            return .failure(GuideError(message: signInHint))
+        }
+        return .failure(GuideError(message: why.isEmpty ? "\(kind.title) didn\u{2019}t answer (exit \(status))." : String(why.suffix(200))))
+    }
+
+    /// Runs the active AI CLI headlessly in `cwd` so it can read `./screen.png` and answer Guide.
+    nonisolated static func runCLI(kind: NoteWriterKind, path: String, prompt: String, cwd: URL, hasScreen: Bool) -> Result<String, GuideError> {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
-        p.arguments = ["-p", prompt, "--allowedTools", "Read", "--model", "sonnet", "--output-format", "json"]
-        var env = ProcessInfo.processInfo.environment
-        for key in env.keys where key.hasPrefix("CLAUDE") || key == "ANTHROPIC_BASE_URL" || key == "ANTHROPIC_AUTH_TOKEN" { env[key] = nil }
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        env["PATH"] = ["/opt/homebrew/bin", "/usr/local/bin", "\(home)/.local/bin", "\(home)/.npm-global/bin", "\(home)/.claude/local",
-                       env["PATH"] ?? "/usr/bin:/bin"].joined(separator: ":")
-        p.environment = env
+        p.arguments = cliArguments(kind: kind, prompt: prompt, cwd: cwd, hasScreen: hasScreen)
+        p.environment = NoteWriters.cliEnvironment()
         p.currentDirectoryURL = cwd
         let out = Pipe(), err = Pipe()
         p.standardOutput = out; p.standardError = err; p.standardInput = FileHandle.nullDevice
-        do { try p.run() } catch { return .failure(GuideError(message: "Couldn\u{2019}t start Claude Code: \(error.localizedDescription)")) }
+        do { try p.run() } catch { return .failure(GuideError(message: "Couldn\u{2019}t start \(kind.title): \(error.localizedDescription)")) }
         let timeout = DispatchWorkItem { if p.isRunning { p.terminate() } }
         DispatchQueue.global().asyncAfter(deadline: .now() + 120, execute: timeout)
         let data = out.fileHandleForReading.readDataToEndOfFile()
         let errText = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         p.waitUntilExit(); timeout.cancel()
-        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let result = json["result"] as? String {
-            if json["is_error"] as? Bool == true {
-                let l = result.lowercased()
-                if l.contains("login") || l.contains("api key") {
-                    return .failure(GuideError(message: "Claude Code isn\u{2019}t signed in. Open Terminal, run `claude`, type /login, then ask again."))
-                }
-                return .failure(GuideError(message: String(result.prefix(200))))
-            }
-            return .success(result)
-        }
-        let why = errText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return .failure(GuideError(message: why.isEmpty ? "Claude Code didn\u{2019}t answer (exit \(p.terminationStatus))." : String(why.suffix(200))))
+        return decodeOutput(kind: kind, status: p.terminationStatus, stdout: data, stderr: errText)
     }
 }
 

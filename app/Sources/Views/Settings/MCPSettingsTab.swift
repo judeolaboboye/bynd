@@ -8,6 +8,7 @@ struct MCPSettingsTab: View {
     @ObservedObject private var claude = NoteWriters.shared
 
     private var clients: [(name: String, how: String, snippet: String)] {[
+        ("Antigravity CLI", "Run in Terminal (also connects Antigravity App)", "agy mcp add bynd \(Self.url)"),
         ("Claude Code", "Run in Terminal", "claude mcp add --transport http bynd \(Self.url)"),
         ("Claude Desktop", "Settings › Developer › Edit Config, add to mcpServers", "\"bynd\": { \"command\": \"npx\", \"args\": [\"-y\", \"mcp-remote\", \"\(Self.url)\"] }"),
         ("Cursor", "~/.cursor/mcp.json, add to mcpServers", "\"bynd\": { \"url\": \"\(Self.url)\" }"),
@@ -35,7 +36,7 @@ struct MCPSettingsTab: View {
             SettingsRow(icon: "sparkles", title: "Write meeting notes automatically",
                         sub: claude.available
                             ? "When a meeting ends, \(claude.active?.title ?? "your AI") fixes the transcript and writes the notes, on \(claude.active?.plan ?? "your plan")."
-                            : "Needs Claude Code, Codex or Gemini CLI on this Mac, signed in with your own plan.",
+                            : "Needs Antigravity, Gemini CLI, Claude Code or Codex on this Mac, signed in with your own plan.",
                         last: true) {
                 Toggle("", isOn: Binding(get: { claude.autoEnabled && claude.available }, set: { claude.autoEnabled = $0 }))
                     .toggleStyle(.df).disabled(!claude.available)

@@ -16,8 +16,8 @@ Bynd brings together three open-source projects:
 ## What's in it
 
 - **Bynd Notes** records your mic and the other side of the call (Zoom, Meet, Teams, FaceTime),
-  with no bot joining. When the meeting ends, Claude Code, Codex or Gemini CLI writes Granola-style
-  notes from the transcript, on your own plan.
+  with no bot joining. When the meeting ends, Antigravity, Gemini CLI, Claude Code or Codex writes
+  Granola-style notes from the transcript, on your own plan.
 - **Bynd Capture** records your screen with your face and voice (fn ⌘): pick an area, a window or
   the whole screen, your camera and mic. When you stop you get the raw video and a polished one, with
   zooms on your clicks and typing, a clean frame and your camera in the corner, plus a transcript. fn Space
@@ -33,7 +33,8 @@ Bynd brings together three open-source projects:
   right ⌥) and a tap of left ⌥ does nothing.
 - **Guide** (inspired by [Clicky](https://github.com/farzaa/clicky), MIT): ask how to do anything, by
   voice (right ⌥ G) or text. It looks at your screen, answers out loud with the Mac's voice and points at
-  things. It thinks with Claude Code on your own plan; no API keys.
+  things. It thinks with whichever AI CLI you picked in Settings (Antigravity, Gemini CLI, Claude Code or
+  Codex) on your own plan; no API keys.
 - **Tasks**: work on something while Bynd records your screen and face (no call, nobody else), to pick
   stills and clips for b-roll later. Start one from the Tasks section, or let your calendar do it: during
   working hours (events containing a word you pick, "Work" by default) Bynd asks "Are you working?"
@@ -48,12 +49,12 @@ its notes. Nothing goes to a Bynd server.
 
 | Writer | Runs | Uses |
 |---|---|---|
+| Antigravity | `agy -p` | your Google / Antigravity plan |
+| Gemini CLI | `gemini -p` | your Google account |
 | Claude Code | `claude -p` | your Claude plan |
 | Codex | `codex exec` | your ChatGPT plan |
-| Gemini CLI | `gemini -p` | your Google account |
 
-Claude Code and Codex have been tested end to end. Gemini CLI support is built in but hasn't been
-tested end to end yet.
+Antigravity, Claude Code and Codex have been tested end to end; Gemini CLI support is built in and uses your local Google login.
 
 Any other MCP client (Claude, ChatGPT, Cursor and so on) can use the same server to read and search
 your meetings. The tools are `list_meetings`, `get_meeting`, `update_meeting` and `search_dictations`.

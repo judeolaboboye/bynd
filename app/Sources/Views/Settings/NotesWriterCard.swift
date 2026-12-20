@@ -8,7 +8,7 @@ struct NotesWriterCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Who writes your notes").font(DF.font(17, .semibold)).foregroundStyle(DF.ink).padding(.top, 4)
+            Text("Who powers notes & Guide").font(DF.font(17, .semibold)).foregroundStyle(DF.ink).padding(.top, 4)
             VStack(spacing: 0) {
                 ForEach(Array(kinds.enumerated()), id: \.element) { i, k in
                     if i > 0 { Divider().overlay(DF.line) }
@@ -16,7 +16,7 @@ struct NotesWriterCard: View {
                 }
             }
             .dfCard()
-            Text("Bynd runs Claude Code, Codex or Gemini CLI on this Mac and gives it only two tools: read a meeting, save its notes.")
+            Text("Bynd runs Antigravity, Gemini CLI, Claude Code or Codex on this Mac on your own plan — to write meeting notes over local MCP and answer Guide questions.")
                 .font(DF.font(12)).foregroundStyle(DF.faint)
         }
     }
