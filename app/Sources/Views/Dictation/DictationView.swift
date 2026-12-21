@@ -358,6 +358,23 @@ struct VoiceSettingsPanel: View {
                 PlainRow("Code aware", "\u{201C}camel case user name\u{201D} becomes userName") { Toggle("", isOn: $v.codeAware).toggleStyle(.df) }
                 PlainRow("Sounds", "A soft tick on start and stop") { Toggle("", isOn: $v.sounds).toggleStyle(.df) }
             }
+            SettingsSection("Journal") {
+                PlainRow("Voice emotion & sound cues", "Detects laughs, sighs, gasps, pauses and tone shifts on-device. Audio is kept for 12 hours, then deleted automatically.") {
+                    Toggle("", isOn: $v.journalExpressions).toggleStyle(.df)
+                }
+                if v.journalExpressions {
+                    PlainRow("Cue style", v.journalCueStyle.example) {
+                        Picker("", selection: $v.journalCueStyle) {
+                            ForEach(JournalCueStyle.allCases) { style in
+                                Text(style.title).tag(style)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 220)
+                    }
+                }
+            }
             SettingsSection("Dictionary and snippets") {
                 PlainRow("\(v.words.count) words, \(v.snippets.count) snippets", "They live in Flow, beside your history") {
                     Button("Open Flow") { withAnimation(.snappy(duration: 0.22)) { model.section = .dictation } }

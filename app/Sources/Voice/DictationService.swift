@@ -57,6 +57,18 @@ final class DictationService: ObservableObject {
     /// Bumped on every start/stop/cancel so a late commit from an old
     /// session can't write into the new one.
     private var session = 0
+    /// Journal-only: streams 16 kHz mono audio directly to a compressed .m4a on disk.
+    private var journalWriter: JournalAudioWriter?
+    /// Journal-only: timestamped chunks committed during long journal takes.
+    private var committedSegments: [JournalTranscriptSegment] = []
+    /// Journal-only: sample offset of the start of the uncommitted buffer.
+    private var committedSamples: Int = 0
+
+    struct DictationOutcome {
+        var text: String
+        var segments: [JournalTranscriptSegment]
+        var audioFilename: String?
+    }
 
     private init() {
         Task {
@@ -173,8 +185,9 @@ final class DictationService: ObservableObject {
 
     // MARK: - Session
 
-    /// Begin capturing the mic.
-    func start() {
+    /// Begin capturing the mic. Pass `recordJournalAudio: true` for Journal mode to stream-write
+    /// a temporary `.m4a` clip (kept 12 hours) for on-device voice emotion/event analysis.
+    func start(recordJournalAudio: Bool = false) {
         guard !isListening else { return }
 
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
@@ -186,7 +199,7 @@ final class DictationService: ObservableObject {
             AVCaptureDevice.requestAccess(for: .audio) { granted in
                 guard granted else { return }
                 DispatchQueue.main.async {
-                    MainActor.assumeIsolated { DictationService.shared.start() }
+                    MainActor.assumeIsolated { DictationService.shared.start(recordJournalAudio: recordJournalAudio) }
                 }
             }
             return
@@ -203,6 +216,10 @@ final class DictationService: ObservableObject {
         micProblem = nil
         restarts = 0
         startedAt = Date()
+        committedSegments = []
+        committedSamples = 0
+        journalWriter?.cancel()
+        journalWriter = recordJournalAudio ? JournalAudioWriter() : nil
 
         // A fresh engine can fail to start while the audio device is switching (AirPods changing
         // mode, a mic plugged in). Try once more after a beat, then with the system default mic.
@@ -228,32 +245,55 @@ final class DictationService: ObservableObject {
 
     /// Stop, transcribe the tail, return the full transcript (trimmed).
     func stop() async -> String {
-        guard isListening else { return "" }
+        await stopWithJournalMetadata().text
+    }
+
+    /// Stop, transcribe the tail, and return the full transcript plus Journal segments and audio filename.
+    func stopWithJournalMetadata() async -> DictationOutcome {
+        guard isListening else { return DictationOutcome(text: "", segments: [], audioFilename: nil) }
         let mySession = session
+        let writer = journalWriter
+        journalWriter = nil
         stopCapture()
 
         if modelState != .ready { await prepareModel() }
 
         // Grab the tail now; any background commit already drained its slice.
         let tail = buffer.drain()
+        let tailStartSec = Double(committedSamples) / AudioSamples.targetRate
+        let tailEndSec = Double(committedSamples + tail.count) / AudioSamples.targetRate
         async let tailText: String = AudioSamples.hasEnergy(tail, threshold: 0.002)
             ? ((try? await SpeechEngine.shared.transcribe(tail, source: .microphone)) ?? "")
             : ""
+        async let savedAudio: String? = writer?.finish()
         await commitTask?.value
         commitTask = nil
         let tailResult = await tailText
-        guard mySession == session else { return "" }  // cancelled meanwhile
+        let audioFilename = await savedAudio
+        guard mySession == session else {
+            if let audioFilename { JournalAudioStore.deleteFile(audioFilename) }
+            return DictationOutcome(text: "", segments: [], audioFilename: nil)
+        }
 
+        let trimmedTail = tailResult.trimmingCharacters(in: .whitespacesAndNewlines)
+        var segments = committedSegments
+        if !trimmedTail.isEmpty {
+            segments.append(JournalTranscriptSegment(start: tailStartSec, end: max(tailStartSec + 0.5, tailEndSec), text: trimmedTail))
+        }
         let full = Self.join(liveText, tailResult)
         liveText = full
+        committedSegments = []
+        committedSamples = 0
         session += 1
         DFLog.log("dictation", "transcribed \(full.count) chars")
-        return full
+        return DictationOutcome(text: full, segments: segments, audioFilename: audioFilename)
     }
 
     /// Stop and throw everything away.
     func cancel() {
         guard isListening else { return }
+        journalWriter?.cancel()
+        journalWriter = nil
         stopCapture()
         session += 1
         commitTask?.cancel()
@@ -261,6 +301,8 @@ final class DictationService: ObservableObject {
         buffer.removeAll()
         liveText = ""
         pendingText = ""
+        committedSegments = []
+        committedSamples = 0
     }
 
     // MARK: - Internals
@@ -303,7 +345,7 @@ final class DictationService: ObservableObject {
         }
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 512, format: format,
-                         block: Self.makeTap(buffer: buffer, meter: meter, sourceRate: format.sampleRate))
+                         block: Self.makeTap(buffer: buffer, meter: meter, writer: journalWriter, sourceRate: format.sampleRate))
         do {
             engine.prepare()
             try engine.start()
@@ -337,7 +379,7 @@ final class DictationService: ObservableObject {
             DFLog.log("mic", "device changed; no usable format yet (\(format.sampleRate) Hz)"); return
         }
         input.installTap(onBus: 0, bufferSize: 512, format: format,
-                         block: Self.makeTap(buffer: buffer, meter: meter, sourceRate: format.sampleRate))
+                         block: Self.makeTap(buffer: buffer, meter: meter, writer: journalWriter, sourceRate: format.sampleRate))
         do {
             engine.prepare()
             try engine.start()
@@ -392,9 +434,16 @@ final class DictationService: ObservableObject {
         let mySession = session
         let cut = AudioSamples.quietCutIndex(buffer.snapshot())
         let slice = buffer.drain(upTo: cut)
+        let segStart = Double(committedSamples) / AudioSamples.targetRate
+        committedSamples += slice.count
+        let segEnd = Double(committedSamples) / AudioSamples.targetRate
         commitTask = Task { [weak self] in
             let text = (try? await SpeechEngine.shared.transcribe(slice, source: .microphone)) ?? ""
             guard let self, self.session == mySession else { return }
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                self.committedSegments.append(JournalTranscriptSegment(start: segStart, end: max(segStart + 0.5, segEnd), text: trimmed))
+            }
             self.liveText = Self.join(self.liveText, text)
             self.commitTask = nil
         }
@@ -402,10 +451,11 @@ final class DictationService: ObservableObject {
 
     /// Built off the main actor so the tap closure isn't main-actor isolated
     /// (it runs on AVAudioEngine's render thread).
-    nonisolated private static func makeTap(buffer: SampleBuffer, meter: LevelMeter, sourceRate: Double) -> AVAudioNodeTapBlock {
+    nonisolated private static func makeTap(buffer: SampleBuffer, meter: LevelMeter, writer: JournalAudioWriter?, sourceRate: Double) -> AVAudioNodeTapBlock {
         return { pcm, _ in
             let samples = AudioSamples.mono16k(pcm, sourceRate: sourceRate)
             buffer.append(samples)
+            writer?.append(samples)
             // Perceptual-ish curve: quiet speech still visibly moves the bars.
             let rms = AudioSamples.rms(samples)
             // Decibels, mapped so quiet room noise sits near 0 and normal speech

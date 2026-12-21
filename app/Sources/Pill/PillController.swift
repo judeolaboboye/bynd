@@ -355,7 +355,7 @@ final class PillController: ObservableObject {
         frontApp = front?.bundleIdentifier == Bundle.main.bundleIdentifier ? nil : front
         listenStarted = Date()
         DictationSounds.start()
-        DictationService.shared.start()
+        DictationService.shared.start(recordJournalAudio: target == .journal && VoiceSettings.shared.journalExpressions)
         set(.listening(target))
     }
 
@@ -397,12 +397,15 @@ final class PillController: ObservableObject {
         handsFree = false
         DictationSounds.stop()
         set(.transcribing)
-        let raw = await DictationService.shared.stop()
+        let outcome = await DictationService.shared.stopWithJournalMetadata()
+        let raw = outcome.text
         let seconds = Date().timeIntervalSince(listenStarted)
         let appKind = target != .app ? TextFormatter.AppKind.standard : TextFormatter.kind(for: frontApp?.bundleIdentifier)
-        let local = TextFormatter.format(raw, app: appKind, options: VoiceSettings.shared.options)
+        let opts = VoiceSettings.shared.options
+        let local = TextFormatter.format(raw, app: appKind, options: opts)
         DFLog.log("dictation", "released after \(String(format: "%.1f", seconds))s: \(raw.count) chars heard")
         guard !local.isEmpty else {
+            if let f = outcome.audioFilename { JournalAudioStore.deleteFile(f) }
             // Say so rather than vanish: a silent pill looks like Bynd broke.
             set(.confirmed(title: "Didn\u{2019}t catch that", detail: "Tap right \u{2325} and speak", taskID: nil))
             settle(after: 2.5)
@@ -412,8 +415,22 @@ final class PillController: ObservableObject {
         let ctx = AppModel.shared.context
         if target == .journal {
             // Journal: kept in the Journal section, never typed into an app.
-            ctx.insert(DictationEntry(text: text, destination: "journal", appName: "", seconds: seconds))
+            let entry = DictationEntry(text: text, destination: "journal", appName: "", seconds: seconds)
+            if let audioFile = outcome.audioFilename {
+                entry.audioFilename = audioFile
+                entry.audioExpiresAt = entry.createdAt.addingTimeInterval(JournalAudioStore.retentionSeconds)
+            }
+            ctx.insert(entry)
             try? ctx.save()
+            JournalAudioStore.pruneExpired(in: ctx)
+            if let audioFile = outcome.audioFilename, VoiceSettings.shared.journalExpressions {
+                let formattedSegments: [JournalTranscriptSegment] = outcome.segments.isEmpty
+                    ? [JournalTranscriptSegment(start: 0, end: max(1, seconds), text: text)]
+                    : outcome.segments.map { seg in
+                        JournalTranscriptSegment(start: seg.start, end: seg.end, text: TextFormatter.format(seg.text, app: .standard, options: opts))
+                    }
+                JournalExpressionService.shared.enqueue(entryID: entry.id, audioFilename: audioFile, segments: formattedSegments)
+            }
             set(.confirmed(title: "Saved to Journal", detail: "\(text.split { $0.isWhitespace }.count) words", taskID: nil))
             settle(after: 2.5)
             return

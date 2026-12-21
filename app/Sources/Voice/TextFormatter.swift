@@ -27,6 +27,8 @@ final class VoiceSettings: ObservableObject {
     @Published var appStyles: Bool { didSet { save() } }
     @Published var codeAware: Bool { didSet { save() } }
     @Published var sounds: Bool { didSet { save() } }
+    @Published var journalExpressions: Bool { didSet { save() } }
+    @Published var journalCueStyle: JournalCueStyle { didSet { save() } }
     @Published var words: [DictionaryWord] { didSet { save() } }
     @Published var snippets: [Snippet] { didSet { save() } }
 
@@ -49,6 +51,8 @@ final class VoiceSettings: ObservableObject {
         appStyles = flag("v.styles", true)
         codeAware = flag("v.code", true)
         sounds = flag("v.sounds", true)
+        journalExpressions = flag("v.journalExpressions", true)
+        journalCueStyle = d.string(forKey: "v.journalCueStyle").flatMap(JournalCueStyle.init(rawValue:)) ?? .natural
         words = (d.data(forKey: "v.words")).flatMap { try? JSONDecoder().decode([DictionaryWord].self, from: $0) } ?? Self.starterWords
         snippets = (d.data(forKey: "v.snippets")).flatMap { try? JSONDecoder().decode([Snippet].self, from: $0) } ?? []
     }
@@ -57,6 +61,8 @@ final class VoiceSettings: ObservableObject {
         d.set(removeFillers, forKey: "v.fillers"); d.set(backtrack, forKey: "v.backtrack")
         d.set(spokenPunctuation, forKey: "v.punct"); d.set(lists, forKey: "v.lists")
         d.set(appStyles, forKey: "v.styles"); d.set(codeAware, forKey: "v.code"); d.set(sounds, forKey: "v.sounds")
+        d.set(journalExpressions, forKey: "v.journalExpressions")
+        d.set(journalCueStyle.rawValue, forKey: "v.journalCueStyle")
         d.set(try? JSONEncoder().encode(words), forKey: "v.words")
         d.set(try? JSONEncoder().encode(snippets), forKey: "v.snippets")
     }

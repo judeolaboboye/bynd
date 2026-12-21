@@ -355,6 +355,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.installStatusItem()
             // Tests run a copy with the same app ID: it must never ask for, or overwrite, Jude's permissions.
             let underTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            if !underTests {
+                JournalAudioStore.pruneExpired(in: AppModel.shared.context)
+            }
             if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined, !underTests { AppModel.shared.requestMic() }
             // Right ⌥ and typing into other apps both need Accessibility: ask once at launch.
             if !AXIsProcessTrusted(), !UserDefaults.standard.bool(forKey: "shots"), !underTests {

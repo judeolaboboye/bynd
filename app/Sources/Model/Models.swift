@@ -52,6 +52,17 @@ final class DictationEntry {
     var appName: String = ""
     var words: Int = 0
     var seconds: Double = 0
+    /// Journal-only: expression-annotated text (empty for Flow or before analysis completes).
+    var annotatedText: String = ""
+    /// Journal-only: filename in ~/Library/Application Support/Bynd/JournalAudio/ (deleted after 12 hours).
+    var audioFilename: String = ""
+    /// Journal-only: when the temporary .m4a audio clip should be automatically deleted.
+    var audioExpiresAt: Date?
+    /// Journal-only: "", "analyzing", "done", "none", or "failed".
+    var expressionStatus: String = ""
+    /// Journal-only: JSON-encoded `JournalExpressionPayload` (timestamped segments + acoustic cues)
+    /// so cue style can be switched or toggled instantaneously even after the 12h audio is deleted.
+    var cuesData: Data = Data()
 
     init(text: String, destination: String, appName: String = "", seconds: Double = 0) {
         self.text = text
