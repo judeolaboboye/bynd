@@ -13,6 +13,15 @@ Bynd brings together three open-source projects:
 - **[BetterVoice](https://github.com/TarunTomar122/better-voice)** (MIT), the circle detection behind Draw.
 - **[Clicky](https://github.com/farzaa/clicky)** (MIT), the idea behind Guide.
 
+## Why I built Bynd
+
+I (Jude) built Bynd because these apps are little tools that can all fit into one. It's like a phone: you don't
+have to take calls on one device and use a camera on another—here, you can just use different keys you remember
+easily, all inside a single app.
+
+I added the creators above to the credits and contributors because they took the time to build really awesome
+things. Thank you to them.
+
 ## What's in it
 
 - **Bynd Notes** records your mic and the other side of the call (Zoom, Meet, Teams, FaceTime),
